@@ -1,0 +1,184 @@
+---
+title: "JUnit 오픈소스 기여 4편: 릴리스 노트 작성과 메인테이너 리뷰 반영, 그리고 머지"
+lang: ko
+translationKey: junit-contribution-4
+pubDatetime: 2026-11-22T01:50:00+09:00
+category: "OSS"
+featured: false
+draft: false
+tags:
+  - Open Source
+  - JUnit
+  - Java
+  - Testing
+  - Code Review
+description: "JUnit PR #6281의 마지막 과정을 정리합니다. AsciiDoc으로 된 6.2.0-M2 릴리스 노트에 변경사항을 추가하고, 메인테이너 본 리뷰에서 요청받은 취소 시나리오 테스트를 보강한 뒤 머지되기까지의 기록입니다."
+---
+
+import GitHubRepoCard from "@/components/GitHubRepoCard.astro";
+
+<GitHubRepoCard
+  repo="junit-team/junit-framework"
+  title="JUnit"
+  description="자바 단위 테스트를 위한 대표적인 테스팅 프레임워크"
+  previewImage="https://opengraph.githubassets.com/1/junit-team/junit-framework"
+/>
+
+> [!info] JUnit 오픈소스 기여 시리즈
+>
+> **[1편 · @BeforeEach 실행 중 테스트 취소가 무시되는 이슈 분석](/posts/oss/junit-contribution-1/)**
+>
+> **[2편 · Jupiter 생명주기에 취소 체크를 추가하고 PR 올리기](/posts/oss/junit-contribution-2/)**
+>
+> **[3편 · 첫 리뷰 반영과 shouldContinue로 취소 체크 구조화하기](/posts/oss/junit-contribution-3/)**
+>
+> **4편 · 릴리스 노트 작성과 메인테이너 리뷰 반영, 그리고 머지**
+
+---
+
+## 릴리스 노트 작성하기
+
+본격리뷰가 들어오기전 릴리즈노트 업데이트를 하여야했는데 기존에 내가 작업할당시에는 
+릴리스 노트가 나와있지 않아 리뷰에 해당내용을 첨부하였고 이를 반영하여 메인테이너가 릴리즈노트를 만들었다는 연락을 받았다.  
+
+![릴리스 노트 파일을 만들었다는 메인테이너 코멘트](assets/junit-6281-release-note.png)
+
+### 6.2.0-M2 릴리스 노트 확인
+
+바로 확인을 해보자 
+
+```adoc
+[[v6.2.0-M2]]
+== 6.2.0-M2
+
+*Date of Release:* ❓
+
+*Scope:* ❓
+
+For a complete list of all _closed_ issues and pull requests for this release, consult the
+link:{junit-framework-repo}+/milestone/123?closed=1+[6.2.0-M2] milestone page in the JUnit
+repository on GitHub.
+
+
+[[v6.2.0-M2-junit-platform]]
+=== JUnit Platform
+
+[[v6.2.0-M2-junit-platform-bug-fixes]]
+==== Bug Fixes
+
+* ❓
+
+[[v6.2.0-M2-junit-platform-deprecations-and-breaking-changes]]
+==== Deprecations and Breaking Changes
+
+* ❓
+
+[[v6.2.0-M2-junit-platform-new-features-and-improvements]]
+==== New Features and Improvements
+
+* ❓
+
+
+[[v6.2.0-M2-junit-jupiter]]
+=== JUnit Jupiter
+
+[[v6.2.0-M2-junit-jupiter-bug-fixes]]
+==== Bug Fixes
+
+* `@DefaultLocale` now also restores the default locale of each `Locale.Category`.
+
+[[v6.2.0-M2-junit-jupiter-deprecations-and-breaking-changes]]
+==== Deprecations and Breaking Changes
+
+* ❓
+
+[[v6.2.0-M2-junit-jupiter-new-features-and-improvements]]
+==== New Features and Improvements
+
+* ❓ // ---- 여기가 내자리 ----
+
+
+[[v6.2.0-M2-junit-vintage]]
+=== JUnit Vintage
+
+[[v6.2.0-M2-junit-vintage-bug-fixes]]
+==== Bug Fixes
+
+* ❓
+
+[[v6.2.0-M2-junit-vintage-deprecations-and-breaking-changes]]
+==== Deprecations and Breaking Changes
+
+* ❓
+
+[[v6.2.0-M2-junit-vintage-new-features-and-improvements]]
+==== New Features and Improvements
+
+* ❓
+
+```
+
+좀 신기했던건 일반 마크다운 파일이 아닌 AsciiDoc?을 사용한다는거다 처음본거였는데 기술문서에 필요한 기능이 더 많다고한다.  
+
+### 내가 추가한 릴리스 노트
+
+```adoc
+[[v6.2.0-M2-junit-jupiter-new-features-and-improvements]]
+==== New Features and Improvements
+
+* Test execution cancellation is now also checked between before callbacks and
+  lifecycle methods such as `@BeforeAll` and `@BeforeEach` methods.
+```
+
+내가 맡았던 이슈 #6268의 라벨이 `type: enhancement` 였기 때문에 `New Features and Improvements` 항목에 넣고 Jupiter쪽 코드수정만 일어났으니 `junit-jupiter` 에 추가해준다! 
+
+내용은 어느정도를 써야할지 애매했는데 이전 릴리스 노트를 보니 대부분 두줄내외로 짧게 끊는걸 보고 반영했다(해당 노트는 JUnit 사용자들이 확인할 노트)
+
+---
+
+## 메인테이너 본 리뷰
+
+![marcphilipp의 본 리뷰](assets/junit-6281-main-review.png)
+
+드디어 메인 리뷰가 왔다! 내용은 대략  
+구현은 탄탄해보이는데 테스트가 몇개빠진거같아 보강을 요청받았다!  
+
+### 요청 1: 새로운 테스트 추가
+
+1. `BeforeTestExecutionCallback`에서 취소되는 경우 : 테스트 메서드는 호출x `AfterTestExecutionCallback`과 `@AfterEach`가 실행되는지 확인 
+2. `PER_CLASS`인스턴스를 생성하는 도중 취소되는 경우 : `BeforeAllCallback`과 `@BeforeAll`메서드가 건너뛰어지고 클래스가 중단됨으로 보고되는지 확인 
+
+> PER_CLASS란 테스트 인스턴스를 언제,몇개 만들지 정하는 설정인데 기본적으로 사용할때는 PER_METHOD로 설정되어 새로운 테스트마다 새 객체를 만든다 - PER_CLASS로 설정할 경우 클래스당 객체를 하나만 만들어 모든 테스트가 같이 사용한다 
+
+3. `BeforeClassTemplateInvocationCallback`에서 취소되는 경우 : 첫전째 호출은 나머지 `BeforeClassTemplateInvocationCallback`을 호출하지 않고 테스트 메서드도 등록되지 않은채 중단돼야한다 + `AfterClassTemplateInvocationCallback` 은 호출되야함 + 두번째 호출은 "Execution cancelled" 라는 이유로 스킵되야한다 + 클래스 템플릿 컨테이너 자체는 성공적으로 끝나야 한다 
+
+> @ClassTemplate은 @ParameterizedTest(같은 테스트 메서드를 입력값만 바꿔 여러 번 실행)의 클래스 버전이라고 생각하면 편하다 클래스 안의 모든 테스트를 묶어서 통째로 여러 번(호출, invocation) 실행한다
+
+### 요청 2: 기존 테스트 보강
+
+`CancelledInBeforeAllMethodTestCase` 에 `@AfterAll`을 추가하여 호출되는지 확인하기 => 기본적으로 JUnit에서 After층은 정리단계이기 때문에 불릴지 말지를 정밀하게 따지기보다는 일단은 다불러서 생성된 리소스를 정리하는것이 안전하다
+
+![추가한 테스트를 정리한 답글](assets/junit-6281-added-tests.png)
+
+---
+
+## 드디어 머지
+
+그리고 이후에 별다른 요청없이 merge까지 되었다!! 
+
+![junit-framework#6281 머지](assets/junit-6281-merged.png)
+
+---
+
+## 기여를 마치며
+
+블로그를 4편이나 ~~뽑아먹을~~ 적을만큼 짧으면서도 긴 과정이였다!  
+처음으로 기여를 해보면서 나름의 뿌듯함을 느끼기도 하고 리뷰과정을 거치면서 두분의 메인테이너 분들에게 읽는이의 일관성을 고려한 코드작성과 테스트 재현성을 고려한 구조적 개선 그리고 어떠한 기능에 대하여 테스트를 하기위한 정확한 기대동작 테스트까지 많은 배움을 얻은거 같아 참뜻깊었다
+
+### 여담: 메인테이너는 왜 외부 기여를 받을까
+
+여담으로 기여를 하면서 들었던 생각이 근데 메인테이너 분들이 해당 오픈소스에 대한 이해가 가장 정확할텐데 왜 다른이들의 기여를 받을까?!(다른 의미는 없습니다 순수 궁금증!)라는 생각이 들어서 찾아보니(클로드가 말해주길) 인력부족도 있지만 장기적인 기여자 양성을 위한 이유도 있다고한다!  
+듣고나서 보니 메인테이너 분들의 리뷰가 다시보이며 리뷰하나하나에 개선점과 해당 개선점이 필요한 이유를 정확히 찝어주신게 곱씹어지며 JUnit에 더더욱 기여를 하고싶다는 생각이 들었다!
+
+- PR: [junit-framework#6281](https://github.com/junit-team/junit-framework/pull/6281): Check for cancellation in Jupiter lifecycle methods
+- 이슈: [junit-framework#6268](https://github.com/junit-team/junit-framework/issues/6268): Consider test cancellation not only during `prepare`
