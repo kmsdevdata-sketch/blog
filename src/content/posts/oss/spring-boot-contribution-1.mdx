@@ -1,0 +1,140 @@
+---
+title: "Spring Boot 오픈소스 기여 1편: 가상 스레드에서 Reactor boundedElastic 상한을 프로퍼티로 설정하기"
+lang: ko
+translationKey: spring-boot-contribution-1
+pubDatetime: 2026-12-11T17:30:00+09:00
+category: "OSS"
+featured: false
+draft: false
+tags:
+  - Open Source
+  - Spring Boot
+  - Reactor
+  - Virtual Threads
+  - Java
+description: "Spring Boot 이슈 #53128을 맡아, 가상 스레드를 켜도 Reactor boundedElastic 스케줄러의 동시 실행 수가 CPU 코어 수 x 10에 묶이는 문제를 정리하고, spring.reactor.schedulers.boundedelastic.max-size 프로퍼티를 추가해 PR #53178을 올린 기록입니다."
+---
+
+import GitHubRepoCard from "@/components/GitHubRepoCard.astro";
+
+오픈소스 기여 여정기 ! 이번에는 Spring Boot다
+
+<GitHubRepoCard
+  repo="spring-projects/spring-boot"
+  title="Spring Boot"
+  description="스프링 기반 애플리케이션을 빠르게 만들 수 있게 해주는 프레임워크"
+  previewImage="https://opengraph.githubassets.com/1/spring-projects/spring-boot"
+/>
+
+> [!info] Spring Boot 오픈소스 기여 시리즈
+>
+> **1편 · 가상 스레드에서 Reactor boundedElastic 상한을 프로퍼티로 설정하기**
+
+---
+
+![spring-boot#53128 이슈](assets/spring-boot-53128-issue.png)
+
+## 이슈 #53128: 어떤 문제인가?
+
+Spring Boot는 `spring.threads.virtual.enabled=true`일 때 Reactor의 boundedElastic 스케줄러를 가상 스레드로 바꿔준다.  
+근데 이 스케줄러의 최대 스레드 수를 설정할 프로퍼티가 없어서 가상 스레드를 켜도 동시 실행 수가 기본값 **CPU 코어 수 x 10** 에 묶여 버린다 
+
+> Reactor란? : Java로 리엑티브 프로그래밍(비동기,논블로킹)을 하게 해 주는 라이브러리 
+>
+> boundedElastic이란? : 리엑티브 코드라고 하더라도 블로킹 코드(ex.JDBC쿼리,파일I/O 등)를 피할수 없는 경우가 있음 -> 그래서 이런 코드를 `parallel` 스레드에서 돌리면 몇 안되는 스레드가 멈춰서 앱 전체가 막힘 -> 그래서 블로킹 작업을 별도 스레드 풀로 격리하는데 사용하는게 boundedElastic
+
+Java에서 가상 스레드는 아주 가벼워 수만~수십만개를 만들어도 문제가 없는데 `boundedElastic` 의 기존 상한 즉 플랫폼 스레드 시절에 만든 안전장치가 가상 스레드의 이점을 가로막고있다.
+
+### 어떻게 해결하나?
+
+프로퍼티를 하나 추가하여 `ReactorEnvironmentPostProcessor` 에서 해당 값을 읽어 Reactor의 시스템 프로퍼티 `reactor.schedulers.defaultBoundedElasticSize` 로 넘긴다  
+
+#### 메인테이너가 권장한 프로퍼티 이름
+
+처음 제안한 명은 `spring.reactor.schedulers.bounded-elastic.max-threads` 였는데  
+1. 마지막 세그먼트 `-`제거 
+2. `max-threads` 대신 기존 최대 스레드 수를 정하는 프로퍼티(`spring.task.execution.pool.max-size`)와 이름을 맞추기 위해 `max-size`
+
+---
+
+## 코드 확인해보기
+
+### ReactorEnvironmentPostProcessor
+
+```java
+@Override
+	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+		// 생략...
+		}
+		if (Threading.VIRTUAL.isActive(environment)) {
+			System.setProperty("reactor.schedulers.defaultBoundedElasticOnVirtualThreads", "true");
+		}
+	}
+```
+
+현재 Reactor에 넘어가는 값은 "가상 스레드 사용여부" 하나만 넘어가고 몇개를 사용하는지는 넘어가지 않음 
+
+### Schedulers (reactor-core 3.9.1)
+
+```java
+public abstract class Schedulers {
+    // 생략..
+	public static final int DEFAULT_BOUNDED_ELASTIC_SIZE =
+			Optional.ofNullable(System.getProperty("reactor.schedulers.defaultBoundedElasticSize"))
+					.map(Integer::parseInt)
+					.orElseGet(() -> 10 * Runtime.getRuntime().availableProcessors());
+    // 생략..
+```
+
+코드를 확인해보면 알수있지만 reactor쪽에는 시스템 프로퍼티로 boundedElastic 상한을 바꿀 수 있게 해두었다!  
+하지만 Spring Boot쪽에서 가상 스레드 플래그만 넘겨주고 상한 값은 넘겨주지 않는데 그래서 `application.properties`로는 설정할 수 없고 그러다보니 사실상 코어 x 10에 묶인다
+
+---
+
+## 수정하기: 프로퍼티 추가와 전달
+
+### 메타데이터에 프로퍼티 추가
+
+`additional-spring-configuration-metadata.json` 에 `max-size`를 추가해준다 
+
+```json
+{
+  "name": "spring.reactor.schedulers.boundedelastic.max-size",
+  "type": "java.lang.Integer",
+  "sourceType": "org.springframework.boot.reactor.ReactorEnvironmentPostProcessor",
+  "description": "Maximum number of threads that the default bounded elastic scheduler can create. Defaults to ten times the number of available processors."
+},
+```
+
+### Reactor 시스템 프로퍼티로 넘겨주기
+
+```java
+@Override
+public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+    // ... 기존 debug agent 코드 
+
+    // 추가
+    Integer boundedElasticMaxSize = environment.getProperty("spring.reactor.schedulers.boundedelastic.max-size",
+            Integer.class);
+    if (boundedElasticMaxSize != null) {
+        System.setProperty("reactor.schedulers.defaultBoundedElasticSize", boundedElasticMaxSize.toString());
+    }
+}
+```
+
+1. 환경변수를 읽어 정수로 변환해준다(없으면 null)
+2. 사용자가 설정하였을 경우 넘겨주고 설정하지 않았으면 기존대로 동작(코어 x 10)
+3. Reactor가 읽는 저장소에 값을 넣어준다 
+
+그렇게 크게 수정할건 없었고 테스트도 간단하게 프로퍼티로 설정한값이 제대로 세팅되나 정도만 확인하였다.  
+
+---
+
+## PR 올리기!
+
+![spring-boot#53178 PR](assets/spring-boot-53178-pr.png)
+
+메인테이너의 리뷰를 기다려보자! 
+
+- PR: [spring-boot#53178](https://github.com/spring-projects/spring-boot/pull/53178): Add property to configure Reactor's bounded elastic max size
+- 이슈: [spring-boot#53128](https://github.com/spring-projects/spring-boot/issues/53128): Support configuring Reactor BoundedElastic Pool Size via Properties

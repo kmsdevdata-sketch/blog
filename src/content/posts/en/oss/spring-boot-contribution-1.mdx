@@ -1,0 +1,140 @@
+---
+title: "Contributing to Spring Boot, Part 1: Making Reactor's boundedElastic Cap Configurable via a Property with Virtual Threads"
+lang: en
+translationKey: spring-boot-contribution-1
+pubDatetime: 2026-12-11T17:30:00+09:00
+category: "OSS"
+featured: false
+draft: false
+tags:
+  - Open Source
+  - Spring Boot
+  - Reactor
+  - Virtual Threads
+  - Java
+description: "I took on Spring Boot issue #53128, laid out why the concurrency of Reactor's boundedElastic scheduler stays capped at CPU cores x 10 even with virtual threads enabled, and opened PR #53178 adding a spring.reactor.schedulers.boundedelastic.max-size property."
+---
+
+import GitHubRepoCard from "@/components/GitHubRepoCard.astro";
+
+My open source contribution journey ! This time it's Spring Boot
+
+<GitHubRepoCard
+  repo="spring-projects/spring-boot"
+  title="Spring Boot"
+  description="A framework that lets you quickly build Spring-based applications"
+  previewImage="https://opengraph.githubassets.com/1/spring-projects/spring-boot"
+/>
+
+> [!info] Contributing to Spring Boot Series
+>
+> **Part 1 · Making Reactor's boundedElastic Cap Configurable via a Property with Virtual Threads**
+
+---
+
+![spring-boot#53128 issue](../../oss/assets/spring-boot-53128-issue.png)
+
+## Issue #53128: What's the Problem?
+
+When `spring.threads.virtual.enabled=true`, Spring Boot switches Reactor's boundedElastic scheduler to virtual threads.  
+But there's no property to set this scheduler's maximum number of threads, so even with virtual threads turned on, concurrency ends up tied to the default of **CPU cores x 10** 
+
+> What is Reactor? : A library that lets you do reactive programming (asynchronous, non-blocking) in Java 
+>
+> What is boundedElastic? : Even in reactive code, there are cases where you can't avoid blocking code (e.g. JDBC queries, file I/O, etc.) -> so if you run that kind of code on `parallel` threads, the few threads there are get stuck and the whole app is blocked -> so what's used to isolate blocking work into a separate thread pool is boundedElastic
+
+In Java, virtual threads are very lightweight, so creating tens of thousands to hundreds of thousands of them is no problem, but the existing cap of `boundedElastic`, in other words a safety guard made back in the platform thread days, is getting in the way of the benefits of virtual threads.
+
+### How Do We Solve It?
+
+Add a property, read its value in `ReactorEnvironmentPostProcessor`, and pass it on as Reactor's system property `reactor.schedulers.defaultBoundedElasticSize`  
+
+#### The Property Name the Maintainer Recommended
+
+The name I first proposed was `spring.reactor.schedulers.bounded-elastic.max-threads`, but  
+1. Remove the `-` in the last segment 
+2. `max-size` instead of `max-threads`, to match the name of the existing property that sets the maximum number of threads (`spring.task.execution.pool.max-size`)
+
+---
+
+## Looking at the Code
+
+### ReactorEnvironmentPostProcessor
+
+```java
+@Override
+	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+		// omitted...
+		}
+		if (Threading.VIRTUAL.isActive(environment)) {
+			System.setProperty("reactor.schedulers.defaultBoundedElasticOnVirtualThreads", "true");
+		}
+	}
+```
+
+Right now the only value passed to Reactor is "whether virtual threads are used", and how many to use isn't passed on 
+
+### Schedulers (reactor-core 3.9.1)
+
+```java
+public abstract class Schedulers {
+    // omitted..
+	public static final int DEFAULT_BOUNDED_ELASTIC_SIZE =
+			Optional.ofNullable(System.getProperty("reactor.schedulers.defaultBoundedElasticSize"))
+					.map(Integer::parseInt)
+					.orElseGet(() -> 10 * Runtime.getRuntime().availableProcessors());
+    // omitted..
+```
+
+As you can see from the code, the reactor side already lets you change the boundedElastic cap with a system property!  
+But the Spring Boot side only passes the virtual thread flag and not the cap value, so it can't be set through `application.properties`, and as a result it's effectively tied to cores x 10
+
+---
+
+## The Fix: Adding and Passing On the Property
+
+### Adding the Property to the Metadata
+
+Add `max-size` to `additional-spring-configuration-metadata.json` 
+
+```json
+{
+  "name": "spring.reactor.schedulers.boundedelastic.max-size",
+  "type": "java.lang.Integer",
+  "sourceType": "org.springframework.boot.reactor.ReactorEnvironmentPostProcessor",
+  "description": "Maximum number of threads that the default bounded elastic scheduler can create. Defaults to ten times the number of available processors."
+},
+```
+
+### Passing It On as a Reactor System Property
+
+```java
+@Override
+public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+    // ... existing debug agent code 
+
+    // added
+    Integer boundedElasticMaxSize = environment.getProperty("spring.reactor.schedulers.boundedelastic.max-size",
+            Integer.class);
+    if (boundedElasticMaxSize != null) {
+        System.setProperty("reactor.schedulers.defaultBoundedElasticSize", boundedElasticMaxSize.toString());
+    }
+}
+```
+
+1. Read the environment variable and convert it to an integer (null if it isn't there)
+2. If the user set it, pass it on; if not, behave as before (cores x 10)
+3. Put the value into the store that Reactor reads 
+
+There wasn't that much to change, and for the test I simply checked that the value set through the property gets set correctly.  
+
+---
+
+## Opening the PR!
+
+![spring-boot#53178 PR](../../oss/assets/spring-boot-53178-pr.png)
+
+Let's wait for the maintainer's review! 
+
+- PR: [spring-boot#53178](https://github.com/spring-projects/spring-boot/pull/53178): Add property to configure Reactor's bounded elastic max size
+- Issue: [spring-boot#53128](https://github.com/spring-projects/spring-boot/issues/53128): Support configuring Reactor BoundedElastic Pool Size via Properties
